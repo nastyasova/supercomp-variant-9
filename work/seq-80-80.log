@@ -1,0 +1,9 @@
+Mode: sequential
+Grid: 80 x 80
+Tolerance: 1e-08
+Converged: yes
+Iterations: 217
+Restarts: 0
+Last change norm: 8.83864579664e-09
+True residual norm: 3.90088499177e-05
+Solver time (s): 0.0215752

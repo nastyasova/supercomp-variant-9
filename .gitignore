@@ -1,0 +1,25 @@
+/.build/
+__pycache__/
+*.pyc
+*.o
+*.exe
+
+# Local report exports and working files from earlier stages.
+/output/*.zip
+/output/pdf/MPI-variant-9.pdf
+/output/pdf/Елисова_617_Вариант_9_OpenMP_MPI.pdf
+/output/report-parts-1-2/
+/work/*
+!/work/seq-80-80.dat
+
+# Polus writes a new directory for each benchmark submission.
+*.log
+*.lsf
+*.out
+*.err
+/polus-table*/
+/part3/polus-table3-*/*
+/part4/gpu-bench-*/*
+!/part3/polus-table3-xNf2rIb9/table3.md
+!/part4/gpu-bench-local-a158fd6c/*.log
+!/work/seq-80-80.log

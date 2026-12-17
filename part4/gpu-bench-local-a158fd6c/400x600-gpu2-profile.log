@@ -1,0 +1,37 @@
+BIND rank=0 job_mask=0,1 rank_mask='0,1' solver_mask='0'
+BIND rank=1 job_mask=0,1 rank_mask='0,1' solver_mask='1'
+Rank 0 host=polus-c4-ib.bmc.hpc.cs.msu.ru GPU: Tesla P100-SXM2-16GB PCI=0002:01:00.0
+Rank 1 host=polus-c4-ib.bmc.hpc.cs.msu.ru GPU: Tesla P100-SXM2-16GB PCI=0006:01:00.0
+Mode: MPI+CUDA
+MPI processes: 2
+Grid: 400 x 600
+Tolerance: 1e-08
+Converged: yes
+Iterations: 1438
+Restarts: 0
+Last change norm: 9.94292484209e-09
+True residual norm: 0.000717078572924
+Solver time (s): 0.426113236696
+PROFILE applyStencil 0.0250951359384
+PROFILE subtractProduct 2.59520001709e-05
+PROFILE directionProducts 0.0182460479783
+PROFILE measureState 0.0311764479913
+PROFILE finishSum 0.0368059200207
+PROFILE takeStep 0.0284220159985
+PROFILE updateDirection 0.02183552003
+PROFILE checkRoundoff 0
+PROFILE cudaMemset 4.38932329416e-05
+PROFILE H2D 0.0326148923486
+PROFILE D2H 0.089001301676
+PROFILE D2D 2.6311725378e-05
+PROFILE MPI_Sendrecv 0.00929915159941
+PROFILE MPI_Allreduce 0.0333400703967
+PROFILE CPU_buildSystemBlock 0.00915117561817
+PROFILE gatherSolution 0
+PROFILE kernels_total 0.161607039957
+PROFILE copies_total 0.12164250575
+PROFILE MPI_PCG_total 0.0426392219961
+PROFILE root_setup 0.203299037
+PROFILE root_solve 0.426080684
+PROFILE root_finish 0.010095174
+Program time (s): 0.639474895
