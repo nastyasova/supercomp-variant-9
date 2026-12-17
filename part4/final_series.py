@@ -22,7 +22,8 @@ SOURCES = {
     "part1": "part1_seq.cpp part1_omp.cpp part1_common.cpp part1_common.hpp cpu_run.hpp",
     "part2": "part2_mpi.cpp",
     "part3": "part3_hybrid.cpp",
-    "part4": "Makefile benchmark_gpu.py final_series.py part4_gpu.cu pcg_kernels.cuh mpi_block.hpp gpu_timings.hpp",
+    "part4": "Makefile benchmark_gpu.py final_series.py part4_gpu.cu",
+    "part4/include": "pcg_kernels.cuh mpi_block.hpp gpu_timings.hpp",
 }
 
 
@@ -30,7 +31,7 @@ def build(run, here):
     # Accept both the repository layout and the flat WinSCP upload directory.
     for subdir, names in SOURCES.items():
         dest = run / subdir
-        dest.mkdir()
+        os.makedirs(str(dest), exist_ok=True)
         for name in names.split():
             path = here / name
             if not path.is_file():

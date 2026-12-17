@@ -32,5 +32,5 @@ check: all $(BUILD)/check_layout $(BUILD)/check_operator
 	@set -e; for p in 1 2 4; do \
 		out="$(BUILD)/mpi-80-80-p$$p"; \
 		$(MPIEXEC) -n $$p $(BUILD)/part2_mpi 80 80 1e-8 "$$out.dat" > "$$out.log"; \
-		$(PYTHON) tests/check_solution.py ../work/seq-80-80 "$$out" $$p; \
+		$(PYTHON) tests/check_solution.py ../results/reference-80x80/seq-80-80 "$$out" $$p; \
 	done

@@ -9,8 +9,7 @@ __pycache__/
 /output/pdf/MPI-variant-9.pdf
 /output/pdf/Елисова_617_Вариант_9_OpenMP_MPI.pdf
 /output/report-parts-1-2/
-/work/*
-!/work/seq-80-80.dat
+/work/
 
 # Polus writes a new directory for each benchmark submission.
 *.log
@@ -18,9 +17,7 @@ __pycache__/
 *.out
 *.err
 /polus-table*/
-/part3/polus-table3-*/*
-/part4/gpu-bench-*/*
+/part3/polus-table3-*/
+/part4/gpu-bench-*/
 /part4/polus-final-*/
-!/part3/polus-table3-xNf2rIb9/table3.md
-!/part4/gpu-bench-local-a158fd6c/*.log
-!/work/seq-80-80.log
+!/results/reference-80x80/seq-80-80.log

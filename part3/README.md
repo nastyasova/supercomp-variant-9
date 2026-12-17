@@ -20,7 +20,7 @@ export OMP_NUM_THREADS=4
 for p in 1 2; do
     out=".build/point7/hybrid-80-80-p${p}-t4"
     mpiexec -n "$p" .build/point7/part3_hybrid 80 80 1e-8 "$out.dat" > "$out.log"
-    python3 part2/tests/check_solution.py work/seq-80-80 "$out" "$p" --threads 4
+    python3 part2/tests/check_solution.py results/reference-80x80/seq-80-80 "$out" "$p" --threads 4
 done
 ```
 
@@ -28,7 +28,7 @@ done
 
 ## Результаты пункта 7
 
-Локальный запуск под Windows с MinGW-w64 и Intel MPI 2021.19.2, точность остановки по норме изменения решения равна `1e-8`. Эталон из первой части — `work/seq-80-80.dat` и `work/seq-80-80.log`. В таблице приведены максимальная абсолютная разность и евклидова норма разности с весом `hx * hy` по внутренним узлам.
+Локальный запуск под Windows с MinGW-w64 и Intel MPI 2021.19.2, точность остановки по норме изменения решения равна `1e-8`. Эталон из первой части — `results/reference-80x80/seq-80-80.dat` и `results/reference-80x80/seq-80-80.log`. В таблице приведены максимальная абсолютная разность и евклидова норма разности с весом `hx * hy` по внутренним узлам.
 
 | MPI-процессы | Нити на процесс | Итерации | Перезапуски | Максимальная разность | Взвешенная норма |
 |---:|---:|---:|---:|---:|---:|

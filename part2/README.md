@@ -18,7 +18,7 @@ make -C part2
 make -C part2 check
 ```
 
-Для `check` нужны четыре доступных MPI-слота, Python 3 и сохранённый эталон `work/seq-80-80.dat` с парным журналом. Компилятор и программу запуска можно задать переменными Make `MPICXX` и `MPIEXEC`. На кластере запускайте проверки внутри выделенного задания.
+Для `check` нужны четыре доступных MPI-слота, Python 3 и сохранённый эталон `results/reference-80x80/seq-80-80.dat` с парным журналом. Компилятор и программу запуска можно задать переменными Make `MPICXX` и `MPIEXEC`. На кластере запускайте проверки внутри выделенного задания.
 
 Локальная проверка под Windows использует MinGW-w64 и Intel MPI 2021.19.2. Эти команды PowerShell запускаются из корня проекта и используют пакеты Intel MPI, распакованные при проверке в каталог временных файлов пользователя.
 
@@ -36,7 +36,7 @@ foreach ($p in 1,2,4) {
     $out = ".build/mpi-80-80-p$p"
     & "$rt/bin/mpiexec.exe" -localonly -n $p ./.build/part2_mpi.exe 80 80 1e-8 "$out.dat" | Set-Content -Encoding utf8 "$out.log"
     if ($LASTEXITCODE) { throw 'MPI run failed' }
-    python part2/tests/check_solution.py work/seq-80-80 $out $p
+    python part2/tests/check_solution.py results/reference-80x80/seq-80-80 $out $p
     if ($LASTEXITCODE) { throw 'Solution comparison failed' }
 }
 ```

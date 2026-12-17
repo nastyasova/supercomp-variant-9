@@ -17,7 +17,7 @@ g++ -std=c++11 -O2 -DMPICH_SKIP_MPICXX -isystem "%sdk%\include" "%source%" "%I_M
 for %%p in (1 2 4) do (
     echo Running with %%p MPI processes
     "%I_MPI_ROOT%\bin\mpiexec.exe" -localonly -n %%p "%out%\part2_mpi.exe" 80 80 1e-8 "%out%\mpi-p%%p.dat" > "%out%\mpi-p%%p.log" || goto :failed
-    python part2\tests\check_solution.py work\seq-80-80 "%out%\mpi-p%%p" %%p || goto :failed
+    python part2\tests\check_solution.py results\reference-80x80\seq-80-80 "%out%\mpi-p%%p" %%p || goto :failed
 )
 popd
 exit /b 0

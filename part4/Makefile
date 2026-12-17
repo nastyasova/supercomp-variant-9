@@ -7,7 +7,10 @@ MPIEXEC ?= mpiexec
 PYTHON ?= python3
 BUILD ?= ../.build/part4
 PART1 ?= ../part1
-REFERENCE_FIELD ?= ../work/seq-80-80.dat
+REFERENCE_FIELD ?= ../results/reference-80x80/seq-80-80.dat
+
+vpath %.hpp include
+vpath %.cuh include
 
 SEQ := $(BUILD)/part1_seq
 PROBE := $(BUILD)/check_runtime-$(ARCH)
@@ -35,11 +38,11 @@ $(PROBE): tests/check_runtime.cu | $(BUILD)
 	$(NVCC) $(CUDA_FLAGS) "$<" -o "$@"
 
 $(SOLVER): part4_gpu.cu pcg_kernels.cuh mpi_block.hpp gpu_timings.hpp $(PART1)/part1_common.hpp $(BUILD)/part1_common.o | $(BUILD)
-	$(NVCC) $(CUDA_FLAGS) -std=c++11 -I"$(PART1)" "$<" "$(BUILD)/part1_common.o" -lstdc++ -lm -o "$@"
+	$(NVCC) $(CUDA_FLAGS) -std=c++11 -Iinclude -I"$(PART1)" "$<" "$(BUILD)/part1_common.o" -lstdc++ -lm -o "$@"
 
 reference: $(SEQ)
 	"$(SEQ)" 80 80 1e-8 "$(RUN).dat" > "$(RUN).log"
-	$(PYTHON) ../part2/tests/check_solution.py ../work/seq-80-80 "$(RUN)"
+	$(PYTHON) ../part2/tests/check_solution.py ../results/reference-80x80/seq-80-80 "$(RUN)"
 
 check-gpu: $(PROBE)
 	$(MPIEXEC) -n 1 "$(PROBE)"
