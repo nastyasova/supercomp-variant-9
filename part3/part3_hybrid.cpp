@@ -1,4 +1,5 @@
 #include <mpi.h>
+#include "../part1/cpu_run.hpp"
 #include <omp.h>
 #include <algorithm>
 #include <array>
@@ -214,10 +215,12 @@ void MeshBlock::exchangeBorders(LocalGridFunction& field) const {
     if (bottom == MPI_PROC_NULL) for (int i = 1; i <= nx; ++i) field(i, 0) = 0.0;
     if (top == MPI_PROC_NULL) for (int i = 1; i <= nx; ++i) field(i, ny + 1) = 0.0;
 
+    const auto startedHalo = cpu_run::profile().start();
     MPI_Sendrecv(&field(1, 1), ny, MPI_DOUBLE, left, 0, &field(nx + 1, 1), ny, MPI_DOUBLE, right, 0, communicator, MPI_STATUS_IGNORE);
     MPI_Sendrecv(&field(nx, 1), ny, MPI_DOUBLE, right, 1, &field(0, 1), ny, MPI_DOUBLE, left, 1, communicator, MPI_STATUS_IGNORE);
     MPI_Sendrecv(&field(1, 1), 1, column, bottom, 2, &field(1, ny + 1), 1, column, top, 2, communicator, MPI_STATUS_IGNORE);
     MPI_Sendrecv(&field(1, ny), 1, column, top, 3, &field(1, 0), 1, column, bottom, 3, communicator, MPI_STATUS_IGNORE);
+    cpu_run::profile().add(cpu_run::Halo, startedHalo);
 }
 
 LocalDifferenceSystem::LocalDifferenceSystem(const MeshBlock& block): diagonal(block), inverseDiagonal(block), rightHandSide(block) {
@@ -225,6 +228,7 @@ LocalDifferenceSystem::LocalDifferenceSystem(const MeshBlock& block): diagonal(b
     xWeight = 1.0 / (mesh.hx * mesh.hx);
     yWeight = 1.0 / (mesh.hy * mesh.hy);
     const double inverseEpsilonSquared = 1.0 / (mesh.epsilon * mesh.epsilon);
+    const auto startedAssembly = cpu_run::profile().start();
     #pragma omp parallel for schedule(static)
     for (int i = 1; i <= block.x.ownedCount(); ++i) {
         const int globalI = block.x.firstOwnedNode() + (i - 1);
@@ -244,6 +248,7 @@ LocalDifferenceSystem::LocalDifferenceSystem(const MeshBlock& block): diagonal(b
             rightHandSide(i, j) = value;
         }
     }
+    cpu_run::profile().add(cpu_run::Assembly, startedAssembly);
 }
 
 // The halo has already been exchanged by the thread that initialized MPI.
@@ -263,7 +268,9 @@ struct ResidualStats {
 
 ResidualStats reduceResidual(const MeshBlock& block, double rz, double rr, double brDotSolution) {
     double sums[] = {rz, rr, brDotSolution};
+    const auto startedReduce = cpu_run::profile().start();
     MPI_Allreduce(MPI_IN_PLACE, sums, 3, MPI_DOUBLE, MPI_SUM, block.communicator);
+    cpu_run::profile().add(cpu_run::Allreduce, startedReduce);
     const double weight = block.mesh.hx * block.mesh.hy;
     return {weight * sums[0], weight * sums[1], -0.5 * weight * sums[2]};
 }
@@ -273,6 +280,7 @@ ResidualStats resetDirection(const MeshBlock& block, const LocalDifferenceSystem
                              LocalGridFunction& solution, LocalGridFunction& residual, LocalGridFunction& direction) {
     block.exchangeBorders(solution);
     double rz = 0.0, rr = 0.0, brDotSolution = 0.0;
+    const auto startedResidual = cpu_run::profile().start();
     #pragma omp parallel for schedule(static) reduction(+:rz,rr,brDotSolution)
     for (int i = 1; i <= block.x.ownedCount(); ++i) {
         for (int j = 1; j <= block.y.ownedCount(); ++j) {
@@ -286,6 +294,7 @@ ResidualStats resetDirection(const MeshBlock& block, const LocalDifferenceSystem
             brDotSolution += (b + r) * solution(i, j);
         }
     }
+    cpu_run::profile().add(cpu_run::Residual, startedResidual);
     const ResidualStats stats = reduceResidual(block, rz, rr, brDotSolution);
     if (!stats.finite()) throw runtime_error("Non-finite residual or functional");
     return stats;
@@ -294,6 +303,7 @@ ResidualStats resetDirection(const MeshBlock& block, const LocalDifferenceSystem
 bool residualAtRoundoff(const MeshBlock& block, const LocalDifferenceSystem& equations, const LocalGridFunction& solution, const LocalGridFunction& residual) {
     const double factor = 32.0 * numeric_limits<double>::epsilon();
     int accurate = 1;
+    const auto startedRoundoff = cpu_run::profile().start();
     #pragma omp parallel for schedule(static) reduction(&:accurate)
     for (int i = 1; i <= block.x.ownedCount(); ++i) {
         for (int j = 1; j <= block.y.ownedCount(); ++j) {
@@ -304,7 +314,10 @@ bool residualAtRoundoff(const MeshBlock& block, const LocalDifferenceSystem& equ
                 accurate = 0;
         }
     }
+    cpu_run::profile().add(cpu_run::Roundoff, startedRoundoff);
+    const auto startedReduce = cpu_run::profile().start();
     MPI_Allreduce(MPI_IN_PLACE, &accurate, 1, MPI_INT, MPI_MIN, block.communicator);
+    cpu_run::profile().add(cpu_run::Allreduce, startedReduce);
     return accurate != 0;
 }
 
@@ -313,17 +326,18 @@ struct IterationResult {
     long long iterations, restarts;
     double lastChange;
     int threads;
+    double residualNorm;
 };
 
 IterationResult solveConjugateGradient(const MeshBlock& block, const LocalDifferenceSystem& system,
-                                       LocalGridFunction& solution, double tolerance) {
+                                       LocalGridFunction& solution, double tolerance, long long requested = 0) {
     LocalGridFunction residual(block), direction(block), preconditionedResidual(block);
     LocalGridFunction matrixTimesDirection(block), nextSolution(block);
     const int nx = block.x.ownedCount(), ny = block.y.ownedCount();
     const double weight = block.mesh.hx * block.mesh.hy;
-    const long long limit = block.mesh.innerNodeCount();
+    const long long limit = requested ? min(requested, block.mesh.innerNodeCount()) : block.mesh.innerNodeCount();
     ResidualStats current = resetDirection(block, system, solution, residual, direction);
-    IterationResult result = {current.normSquared == 0.0, 0, 0, 0.0, 1};
+    IterationResult result = {current.normSquared == 0.0, 0, 0, 0.0, 1, 0.0};
 
     do {
         bool accepted = false, restart = false;
@@ -335,6 +349,7 @@ IterationResult solveConjugateGradient(const MeshBlock& block, const LocalDiffer
         // inside the region belong to the initial thread of this rank.
         #pragma omp parallel
         {
+            cpu_run::Tick loopStart; // Read and written only by the master thread.
             #pragma omp master
             { result.threads = omp_get_num_threads(); }
 
@@ -343,6 +358,7 @@ IterationResult solveConjugateGradient(const MeshBlock& block, const LocalDiffer
                 {
                     block.exchangeBorders(direction);
                     pAp = pp = rz = rr = brDotSolution = 0.0;
+                    loopStart = cpu_run::profile().start();
                 }
                 #pragma omp barrier
                 #pragma omp for schedule(static) reduction(+:pAp,pp)
@@ -357,8 +373,11 @@ IterationResult solveConjugateGradient(const MeshBlock& block, const LocalDiffer
                 }
                 #pragma omp master
                 {
+                    cpu_run::profile().add(cpu_run::Products, loopStart);
                     double products[] = {pAp, pp};
+                    const auto startedReduce = cpu_run::profile().start();
                     MPI_Allreduce(MPI_IN_PLACE, products, 2, MPI_DOUBLE, MPI_SUM, block.communicator);
+                    cpu_run::profile().add(cpu_run::Allreduce, startedReduce);
                     const double denominator = weight * products[0];
                     if (!isfinite(denominator) || denominator <= 0.0 || current.rho <= 0.0) {
                         error = "Invalid PCG scalar product";
@@ -367,6 +386,7 @@ IterationResult solveConjugateGradient(const MeshBlock& block, const LocalDiffer
                         change = abs(alpha) * sqrt(weight * products[1]);
                         if (!isfinite(alpha) || !isfinite(change)) error = "Non-finite PCG step";
                     }
+                    loopStart = cpu_run::profile().start();
                 }
                 #pragma omp barrier
                 if (error) break;
@@ -387,6 +407,7 @@ IterationResult solveConjugateGradient(const MeshBlock& block, const LocalDiffer
                 }
                 #pragma omp master
                 {
+                    cpu_run::profile().add(cpu_run::Step, loopStart);
                     ++result.iterations;
                     const ResidualStats next = reduceResidual(block, rz, rr, brDotSolution);
                     const double allowance = 1e-12 * max(1.0, abs(current.functional));
@@ -404,6 +425,7 @@ IterationResult solveConjugateGradient(const MeshBlock& block, const LocalDiffer
                         current = next;
                     }
                     restart = !accepted || next.normSquared == 0.0;
+                    loopStart = cpu_run::profile().start();
                 }
                 #pragma omp barrier
                 if (error || result.converged || restart) break;
@@ -412,11 +434,15 @@ IterationResult solveConjugateGradient(const MeshBlock& block, const LocalDiffer
                 for (int i = 1; i <= nx; ++i)
                     for (int j = 1; j <= ny; ++j)
                         direction(i, j) = preconditionedResidual(i, j) + beta * direction(i, j);
+                #pragma omp master
+                { cpu_run::profile().add(cpu_run::Direction, loopStart); }
                 // The implicit barrier completes every owned row before the next exchange.
             }
         }
 
         if (error) throw runtime_error(error);
+        if (requested && result.converged)
+            current = resetDirection(block, system, solution, residual, direction);
         if (!result.converged) {
             current = resetDirection(block, system, solution, residual, direction);
             const bool atLimit = result.iterations == limit;
@@ -428,6 +454,7 @@ IterationResult solveConjugateGradient(const MeshBlock& block, const LocalDiffer
             }
         }
     } while (!result.converged && result.iterations < limit);
+    result.residualNorm = sqrt(current.normSquared);
     return result;
 }
 
@@ -495,6 +522,7 @@ double readTolerance(const string& text) {
 }  
 
 int main(int argc, char* argv[]) {
+    cpu_run::ProgramTimes wall;
     using namespace hybrid;
     int provided = MPI_THREAD_SINGLE;
     MPI_Init_thread(&argc, &argv, MPI_THREAD_FUNNELED, &provided);
@@ -504,30 +532,45 @@ int main(int argc, char* argv[]) {
     try {
         if (provided < MPI_THREAD_FUNNELED) throw runtime_error("MPI_THREAD_FUNNELED support required");
         omp_set_dynamic(0);
+        const long long requested = cpu_run::options(argc, argv);
         if (argc < 3 || argc > 5)
-            throw invalid_argument("Usage: part3_hybrid M N [tolerance [solution.dat]]");
+            throw invalid_argument("Usage: part3_hybrid [--timings] [--max-iters K] M N [tolerance [solution.dat]]");
         RectangleMesh mesh(readIntervalCount(argv[1]), readIntervalCount(argv[2]));
         const double tolerance = argc >= 4 ? readTolerance(argv[3]) : 1e-8;
         MeshBlock block(mesh, MPI_COMM_WORLD);
         LocalDifferenceSystem equations(block);
         LocalGridFunction solution(block);
         MPI_Barrier(block.communicator);
+        wall.solveStart = cpu_run::Clock::now();
         double start = MPI_Wtime();
-        IterationResult result = solveConjugateGradient(block, equations, solution, tolerance);
+        IterationResult result = solveConjugateGradient(block, equations, solution, tolerance, requested);
         double elapsed = MPI_Wtime() - start, seconds = 0.0;
+        wall.solveEnd = cpu_run::Clock::now();
         MPI_Reduce(&elapsed, &seconds, 1, MPI_DOUBLE, MPI_MAX, 0, block.communicator);
         // Verify the actual solver team on every rank, outside the timed interval.
         int minThreads, maxThreads;
         MPI_Allreduce(&result.threads, &minThreads, 1, MPI_INT, MPI_MIN, block.communicator);
         MPI_Allreduce(&result.threads, &maxThreads, 1, MPI_INT, MPI_MAX, block.communicator);
         if (minThreads != maxThreads) throw runtime_error("Unequal OpenMP team sizes across MPI ranks");
-        if (result.converged) {
+        if (cpu_run::profile().enabled) {
+            double maxima[cpu_run::Count];
+            cpu_run::profile().totals();
+            MPI_Reduce(cpu_run::profile().seconds, maxima, cpu_run::Count, MPI_DOUBLE,
+                       MPI_MAX, 0, block.communicator);
+            if (block.rank == 0) {
+                cout << setprecision(12);
+                cpu_run::printMetrics(maxima);
+            }
+        }
+        if (result.converged || (requested && result.iterations == requested)) {
             if (argc == 5) saveSolution(block, solution, argv[4]);
             if (block.rank == 0) {
+                cout << setprecision(12) << "Converged: " << (result.converged ? "yes" : "no") << endl;
+                cpu_run::printLimit(requested, result.converged, result.iterations);
+                if (requested) cout << "True residual norm: " << result.residualNorm << endl;
                 cout << "Grid: " << mesh.M << " x " << mesh.N << endl
                      << "MPI processes: " << block.processCount << endl
                      << "OpenMP threads per process: " << result.threads << endl
-                     << "Converged: yes" << endl
                      << "Restarts: " << result.restarts << endl
                      << "Last change norm: " << setprecision(12) << result.lastChange << endl
                      << "Iterations: " << result.iterations << endl
@@ -543,5 +586,6 @@ int main(int argc, char* argv[]) {
         return 1;
     }
     MPI_Finalize();
+    if (worldRank == 0 && !status) wall.report();
     return status;
 }

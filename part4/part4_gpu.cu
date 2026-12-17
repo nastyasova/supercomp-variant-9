@@ -192,19 +192,31 @@ bool atRoundoff(const DeviceSystem& system, const double* x, const double* r) {
     return flag == 0;
 }
 
+void printDeviceMemory(int rank, const char* phase) {
+    size_t available, total;
+    CUDA_CHECK(cudaMemGetInfo(&available, &total));
+    const double mib = 1024.0 * 1024.0;
+    std::printf("GPU_MEMORY rank=%d phase=%s used_MiB=%.2f free_MiB=%.2f total_MiB=%.2f used_pct=%.2f\n",
+                rank, phase, (total - available) / mib, available / mib, total / mib,
+                100.0 * (total - available) / total);
+    std::fflush(stdout);
+}
+
 IterationResult solve(const RectangleMesh& mesh, const DeviceSystem& system,
-                      double tolerance, vector<double>& localSolution) {
+                      double tolerance, vector<double>& localSolution, long long maxIterations) {
     const long long count = system.grid.count;
     const double weight = mesh.hx * mesh.hy;
     DeviceBuffer<double> x(count), next(count), residual(count), z(count), p(count), ap(count);
     Reductions reduce(system, weight);
+    if (maxIterations) printDeviceMemory(system.block.rank, "pcg_allocated");
     system.timing.transfer(GpuTimings::Fill, [&] { CUDA_CHECK(cudaMemset(x.data, 0, system.bytes)); });
     system.trueResidual(x.data, residual.data);
     ResidualStats current = reduce.state(x.data, residual.data, z.data);
     system.resetDirection(p.data, z.data);
     IterationResult result = {current.normSquared == 0.0, 0, 0, 0.0, 0.0};
 
-    while (!result.converged && result.iterations < mesh.innerNodeCount()) {
+    const long long limit = maxIterations ? min(maxIterations, mesh.innerNodeCount()) : mesh.innerNodeCount();
+    while (!result.converged && result.iterations < limit) {
         system.apply(p.data, ap.data);
         gpu::Sums products = reduce.products(p.data, ap.data);
         double denominator = weight * products.first;
@@ -396,19 +408,28 @@ void selectDevice(int rank, int ranks) {
 
 int runCase(const RectangleMesh& mesh, const Block& block, double tolerance,
             bool checking, const char* referenceFile, const char* outputFile,
-            GpuTimings& timing, ProgramTimes& wall) {
+            GpuTimings& timing, ProgramTimes& wall, long long maxIterations = 0) {
+    if (maxIterations) printDeviceMemory(block.rank, "before_system");
     DeviceSystem system(mesh, block, timing);
     vector<double> local;
     if (checking || outputFile) local.resize(block.count());
     MPI_Barrier(MPI_COMM_WORLD);
     wall.solveStart = Clock::now();
     double start = MPI_Wtime();
-    IterationResult result = solve(mesh, system, tolerance, local);
+    IterationResult result = solve(mesh, system, tolerance, local, maxIterations);
     double elapsed = MPI_Wtime() - start, seconds;
     wall.solveEnd = Clock::now();
     MPI_Reduce(&elapsed, &seconds, 1, MPI_DOUBLE, MPI_MAX, 0, MPI_COMM_WORLD);
-    if (block.rank == 0) printResult(mesh, block.ranks, tolerance, result, seconds);
-    if (!result.converged) return 2;
+    const bool reachedLimit = maxIterations > 0 && result.iterations == maxIterations;
+    if (block.rank == 0) {
+        printResult(mesh, block.ranks, tolerance, result, seconds);
+        if (maxIterations) {
+            const char* reason = result.converged ? "converged" :
+                                 (reachedLimit ? "iteration limit" : "inner node limit");
+            cout << "Requested iteration limit: " << maxIterations << "\nStop reason: " << reason << '\n';
+        }
+    }
+    if (!result.converged && !reachedLimit) return 2;
     if (local.empty()) return 0;
     std::unique_ptr<GridFunction> solution;
     timing.host(GpuTimings::Gather, [&] { solution = gatherSolution(mesh, block, local); });
@@ -445,9 +466,18 @@ int runCase(const RectangleMesh& mesh, const Block& block, double tolerance,
 
 int run(int argc, char** argv, bool profile, ProgramTimes& wall) {
     if (profile) { --argc; ++argv; }
-    bool checking = !profile && argc == 3 && string(argv[1]) == "--check";
+    long long maxIterations = 0;
+    if (argc >= 2 && string(argv[1]) == "--max-iters") {
+        string value = argc >= 3 ? argv[2] : "";
+        if (value.empty() || value.find_first_not_of("0123456789") != string::npos ||
+            (maxIterations = std::stoll(value)) == 0)
+            throw invalid_argument("--max-iters requires a positive integer");
+        argc -= 2;
+        argv += 2;
+    }
+    bool checking = !profile && !maxIterations && argc == 3 && string(argv[1]) == "--check";
     if (!checking && (argc < 3 || argc > 5))
-        throw invalid_argument("Usage: part4_gpu [--timings] M N [tolerance [solution.dat]] | --check seq-80-80.dat");
+        throw invalid_argument("Usage: part4_gpu [--timings] [--max-iters K] M N [tolerance [solution.dat]] | --check seq-80-80.dat");
     int rank, ranks;
     MPI_Comm_rank(MPI_COMM_WORLD, &rank);
     MPI_Comm_size(MPI_COMM_WORLD, &ranks);
@@ -469,7 +499,7 @@ int run(int argc, char** argv, bool profile, ProgramTimes& wall) {
                        checking ? 80 : readIntervalCount(argv[2]));
     double tolerance = argc >= 4 ? readTolerance(argv[3]) : 1e-8;
     int status = runCase(mesh, Block(mesh, rank, ranks), tolerance, checking,
-                         checking ? argv[2] : NULL, argc == 5 ? argv[4] : NULL, timing, wall);
+                         checking ? argv[2] : NULL, argc == 5 ? argv[4] : NULL, timing, wall, maxIterations);
     timing.report(rank);
     return status;
 }

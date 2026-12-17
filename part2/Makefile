@@ -11,13 +11,13 @@ all: $(BUILD)/part2_mpi
 $(BUILD):
 	mkdir -p "$@"
 
-$(BUILD)/part2_mpi: part2_mpi.cpp | $(BUILD)
+$(BUILD)/part2_mpi: part2_mpi.cpp ../part1/cpu_run.hpp | $(BUILD)
 	$(MPICXX) $(CPPFLAGS) $(CXXFLAGS) $< -o "$@"
 
-$(BUILD)/check_layout: tests/check_layout.cpp part2_mpi.cpp | $(BUILD)
+$(BUILD)/check_layout: tests/check_layout.cpp part2_mpi.cpp ../part1/cpu_run.hpp | $(BUILD)
 	$(MPICXX) $(CPPFLAGS) $(CXXFLAGS) $< -o "$@"
 
-$(BUILD)/check_operator: tests/check_operator.cpp part2_mpi.cpp $(COMMON) ../part1/part1_common.hpp | $(BUILD)
+$(BUILD)/check_operator: tests/check_operator.cpp part2_mpi.cpp $(COMMON) ../part1/part1_common.hpp ../part1/cpu_run.hpp | $(BUILD)
 	$(MPICXX) $(CPPFLAGS) $(CXXFLAGS) -Wno-unknown-pragmas $< $(COMMON) -o "$@"
 
 check: all $(BUILD)/check_layout $(BUILD)/check_operator

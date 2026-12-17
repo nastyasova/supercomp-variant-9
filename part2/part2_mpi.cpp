@@ -1,4 +1,5 @@
 #include <mpi.h>
+#include "../part1/cpu_run.hpp"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -213,10 +214,12 @@ void MeshBlock::exchangeBorders(LocalGridFunction& field) const {
     if (bottom == MPI_PROC_NULL) for (int i = 1; i <= nx; ++i) field(i, 0) = 0.0;
     if (top == MPI_PROC_NULL) for (int i = 1; i <= nx; ++i) field(i, ny + 1) = 0.0;
 
+    const auto startedHalo = cpu_run::profile().start();
     MPI_Sendrecv(&field(1, 1), ny, MPI_DOUBLE, left, 0, &field(nx + 1, 1), ny, MPI_DOUBLE, right, 0, communicator, MPI_STATUS_IGNORE);
     MPI_Sendrecv(&field(nx, 1), ny, MPI_DOUBLE, right, 1, &field(0, 1), ny, MPI_DOUBLE, left, 1, communicator, MPI_STATUS_IGNORE);
     MPI_Sendrecv(&field(1, 1), 1, column, bottom, 2, &field(1, ny + 1), 1, column, top, 2, communicator, MPI_STATUS_IGNORE);
     MPI_Sendrecv(&field(1, ny), 1, column, top, 3, &field(1, 0), 1, column, bottom, 3, communicator, MPI_STATUS_IGNORE);
+    cpu_run::profile().add(cpu_run::Halo, startedHalo);
 }
 
 LocalDifferenceSystem::LocalDifferenceSystem(const MeshBlock& block): diagonal(block), inverseDiagonal(block), rightHandSide(block) {
@@ -224,6 +227,7 @@ LocalDifferenceSystem::LocalDifferenceSystem(const MeshBlock& block): diagonal(b
     xWeight = 1.0 / (mesh.hx * mesh.hx);
     yWeight = 1.0 / (mesh.hy * mesh.hy);
     const double inverseEpsilonSquared = 1.0 / (mesh.epsilon * mesh.epsilon);
+    const auto startedAssembly = cpu_run::profile().start();
     for (int i = 1; i <= block.x.ownedCount(); ++i) {
         const int globalI = block.x.firstOwnedNode() + (i - 1);
         const double x = mesh.x(globalI);
@@ -242,10 +246,12 @@ LocalDifferenceSystem::LocalDifferenceSystem(const MeshBlock& block): diagonal(b
             rightHandSide(i, j) = value;
         }
     }
+    cpu_run::profile().add(cpu_run::Assembly, startedAssembly);
 }
 
 void applyOperator(const MeshBlock& block, const LocalDifferenceSystem& system, LocalGridFunction& input, LocalGridFunction& output) {
     block.exchangeBorders(input);
+    const auto startedStencil = cpu_run::profile().start();
     for (int i = 1; i <= block.x.ownedCount(); ++i) {
         for (int j = 1; j <= block.y.ownedCount(); ++j) {
             double value = system.diagonal(i, j) * input(i, j);
@@ -256,21 +262,25 @@ void applyOperator(const MeshBlock& block, const LocalDifferenceSystem& system, 
             output(i, j) = value;
         }
     }
+    cpu_run::profile().add(cpu_run::Stencil, startedStencil);
 }
 
 struct IterationResult {
     bool converged;
     long long iterations;
+    double residualNorm;
 };
 
 
 void calculateResidual(const MeshBlock& block, const LocalDifferenceSystem& equations, LocalGridFunction& solution, LocalGridFunction& residual) {
     applyOperator(block, equations, solution, residual);
+    const auto startedResidual = cpu_run::profile().start();
     for (int i = 1; i <= block.x.ownedCount(); ++i) {
         for (int j = 1; j <= block.y.ownedCount(); ++j) {
             residual(i, j) = equations.rightHandSide(i, j) - residual(i, j);
         }
     }
+    cpu_run::profile().add(cpu_run::Residual, startedResidual);
 }
 
 struct ResidualStats {
@@ -283,6 +293,7 @@ ResidualStats measureResidual(const MeshBlock& block, const LocalDifferenceSyste
                               const LocalGridFunction& solution, const LocalGridFunction& residual,
                               LocalGridFunction& preconditionedResidual) {
     double sums[3] = {};
+    const auto startedPrecondition = cpu_run::profile().start();
     for (int i = 1; i <= block.x.ownedCount(); ++i) {
         for (int j = 1; j <= block.y.ownedCount(); ++j) {
             const double r = residual(i, j);
@@ -293,7 +304,10 @@ ResidualStats measureResidual(const MeshBlock& block, const LocalDifferenceSyste
             sums[2] += (equations.rightHandSide(i, j) + r) * solution(i, j);
         }
     }
+    cpu_run::profile().add(cpu_run::Precondition, startedPrecondition);
+    const auto startedReduce = cpu_run::profile().start();
     MPI_Allreduce(MPI_IN_PLACE, sums, 3, MPI_DOUBLE, MPI_SUM, block.communicator);
+    cpu_run::profile().add(cpu_run::Allreduce, startedReduce);
     const double weight = block.mesh.hx * block.mesh.hy;
     ResidualStats stats = {weight * sums[0], weight * sums[1], -0.5 * weight * sums[2]};
     if (!isfinite(stats.rho) || !isfinite(stats.normSquared) || !isfinite(stats.functional))
@@ -304,6 +318,7 @@ ResidualStats measureResidual(const MeshBlock& block, const LocalDifferenceSyste
 bool residualAtRoundoff(const MeshBlock& block, const LocalDifferenceSystem& equations, const LocalGridFunction& solution, const LocalGridFunction& residual) {
     const double factor = 32.0 * numeric_limits<double>::epsilon();
     int accurate = 1;
+    const auto startedRoundoff = cpu_run::profile().start();
     for (int i = 1; i <= block.x.ownedCount(); ++i) {
         for (int j = 1; j <= block.y.ownedCount(); ++j) {
             double scale = abs(equations.rightHandSide(i, j)) + abs(equations.diagonal(i, j) * solution(i, j))
@@ -313,26 +328,32 @@ bool residualAtRoundoff(const MeshBlock& block, const LocalDifferenceSystem& equ
                 accurate = 0;
         }
     }
+    cpu_run::profile().add(cpu_run::Roundoff, startedRoundoff);
+    const auto startedReduce = cpu_run::profile().start();
     MPI_Allreduce(MPI_IN_PLACE, &accurate, 1, MPI_INT, MPI_MIN, block.communicator);
+    cpu_run::profile().add(cpu_run::Allreduce, startedReduce);
     return accurate != 0;
 }
 
-IterationResult solveConjugateGradient(const MeshBlock& block, const LocalDifferenceSystem& equations, LocalGridFunction& solution, double tolerance) {
+IterationResult solveConjugateGradient(const MeshBlock& block, const LocalDifferenceSystem& equations, LocalGridFunction& solution, double tolerance, long long requested = 0) {
     LocalGridFunction residual(block), preconditionedResidual(block), direction(block);
     LocalGridFunction matrixTimesDirection(block), nextSolution(block);
     const int nx = block.x.ownedCount(), ny = block.y.ownedCount();
     const double weight = block.mesh.hx * block.mesh.hy;
-    const long long iterationLimit = block.mesh.innerNodeCount();
+    const long long iterationLimit = requested ? min(requested, block.mesh.innerNodeCount()) : block.mesh.innerNodeCount();
     long long iterations = 0;
 
     calculateResidual(block, equations, solution, residual);
     ResidualStats current = measureResidual(block, equations, solution, residual, preconditionedResidual);
+    const auto startedCopy = cpu_run::profile().start();
     direction = preconditionedResidual;
+    cpu_run::profile().add(cpu_run::DirectionCopy, startedCopy);
     bool converged = current.normSquared == 0.0;
 
     while (!converged && iterations < iterationLimit) {
         applyOperator(block, equations, direction, matrixTimesDirection);
         double products[2] = {};
+        const auto startedProducts = cpu_run::profile().start();
         for (int i = 1; i <= nx; ++i) {
             for (int j = 1; j <= ny; ++j) {
                 double p = direction(i, j);
@@ -340,7 +361,10 @@ IterationResult solveConjugateGradient(const MeshBlock& block, const LocalDiffer
                 products[1] += p * p;
             }
         }
+        cpu_run::profile().add(cpu_run::Products, startedProducts);
+        const auto startedReduce = cpu_run::profile().start();
         MPI_Allreduce(MPI_IN_PLACE, products, 2, MPI_DOUBLE, MPI_SUM, block.communicator);
+        cpu_run::profile().add(cpu_run::Allreduce, startedReduce);
         const double denominator = weight * products[0];
         if (!isfinite(denominator) || denominator <= 0.0 || current.rho <= 0.0) throw runtime_error("Invalid PCG scalar product");
         const double alpha = current.rho / denominator;
@@ -348,12 +372,14 @@ IterationResult solveConjugateGradient(const MeshBlock& block, const LocalDiffer
         if (!isfinite(alpha) || !isfinite(change)) throw runtime_error("Non-finite PCG step");
 
         ++iterations;
+        const auto startedStep = cpu_run::profile().start();
         for (int i = 1; i <= nx; ++i) {
             for (int j = 1; j <= ny; ++j) {
                 nextSolution(i, j) = solution(i, j) + alpha * direction(i, j);
                 residual(i, j) -= alpha * matrixTimesDirection(i, j);
             }
         }
+        cpu_run::profile().add(cpu_run::Step, startedStep);
         ResidualStats next = measureResidual(block, equations, nextSolution, residual, preconditionedResidual);
         const double allowance = 1e-12 * max(1.0, abs(current.functional));
         const bool accepted = next.functional <= current.functional + allowance;
@@ -366,8 +392,10 @@ IterationResult solveConjugateGradient(const MeshBlock& block, const LocalDiffer
             if (next.normSquared > 0.0) {
                 const double beta = next.rho / current.rho;
                 if (next.rho <= 0.0 || !isfinite(beta)) throw runtime_error("Invalid PCG direction");
+                const auto startedDirection = cpu_run::profile().start();
                 for (int i = 1; i <= nx; ++i)
                     for (int j = 1; j <= ny; ++j) direction(i, j) = preconditionedResidual(i, j) + beta * direction(i, j);
+                cpu_run::profile().add(cpu_run::Direction, startedDirection);
                 current = next;
                 continue;
             }
@@ -379,15 +407,30 @@ IterationResult solveConjugateGradient(const MeshBlock& block, const LocalDiffer
             break;
         }
         current = measureResidual(block, equations, solution, residual, preconditionedResidual);
+        const auto startedCopy = cpu_run::profile().start();
         direction = preconditionedResidual;
+        cpu_run::profile().add(cpu_run::DirectionCopy, startedCopy);
         converged = current.normSquared == 0.0;
     }
 
-    if (!converged) {
+    double residualNorm = 0.0;
+    if (!converged || requested) {
         calculateResidual(block, equations, solution, residual);
-        converged = residualAtRoundoff(block, equations, solution, residual);
+        if (!converged) converged = residualAtRoundoff(block, equations, solution, residual);
+        if (requested) {
+            double square = 0.0;
+            const auto startedNorm = cpu_run::profile().start();
+            for (int i = 1; i <= nx; ++i)
+                for (int j = 1; j <= ny; ++j) square += residual(i, j) * residual(i, j);
+            cpu_run::profile().add(cpu_run::Products, startedNorm);
+            const auto startedReduce = cpu_run::profile().start();
+            MPI_Allreduce(MPI_IN_PLACE, &square, 1, MPI_DOUBLE, MPI_SUM, block.communicator);
+            cpu_run::profile().add(cpu_run::Allreduce, startedReduce);
+            residualNorm = sqrt(weight * square);
+            if (!isfinite(residualNorm)) throw runtime_error("Non-finite true residual");
+        }
     }
-    return {converged, iterations};
+    return {converged, iterations, residualNorm};
 }
 
 
@@ -455,27 +498,44 @@ double readTolerance(const string& text) {
 }  
 
 int main(int argc, char* argv[]) {
+    cpu_run::ProgramTimes wall;
     using namespace part2;
     MPI_Init(&argc, &argv);
     int worldRank;
     MPI_Comm_rank(MPI_COMM_WORLD, &worldRank);
     int status = 0;
     try {
+        const long long requested = cpu_run::options(argc, argv);
         if (argc < 3 || argc > 5)
-            throw invalid_argument("Usage: part2_mpi M N [tolerance [solution.dat]]");
+            throw invalid_argument("Usage: part2_mpi [--timings] [--max-iters K] M N [tolerance [solution.dat]]");
         RectangleMesh mesh(readIntervalCount(argv[1]), readIntervalCount(argv[2]));
         const double tolerance = argc >= 4 ? readTolerance(argv[3]) : 1e-8;
         MeshBlock block(mesh, MPI_COMM_WORLD);
         LocalDifferenceSystem equations(block);
         LocalGridFunction solution(block);
         MPI_Barrier(block.communicator);
+        wall.solveStart = cpu_run::Clock::now();
         double start = MPI_Wtime();
-        IterationResult result = solveConjugateGradient(block, equations, solution, tolerance);
+        IterationResult result = solveConjugateGradient(block, equations, solution, tolerance, requested);
         double elapsed = MPI_Wtime() - start, seconds = 0.0;
+        wall.solveEnd = cpu_run::Clock::now();
         MPI_Reduce(&elapsed, &seconds, 1, MPI_DOUBLE, MPI_MAX, 0, block.communicator);
-        if (result.converged) {
+        if (cpu_run::profile().enabled) {
+            double maxima[cpu_run::Count];
+            cpu_run::profile().totals();
+            MPI_Reduce(cpu_run::profile().seconds, maxima, cpu_run::Count, MPI_DOUBLE,
+                       MPI_MAX, 0, block.communicator);
+            if (block.rank == 0) {
+                cout << setprecision(12);
+                cpu_run::printMetrics(maxima);
+            }
+        }
+        if (result.converged || (requested && result.iterations == requested)) {
             if (argc == 5) saveSolution(block, solution, argv[4]);
             if (block.rank == 0) {
+                cout << setprecision(12) << "Converged: " << (result.converged ? "yes" : "no") << endl;
+                cpu_run::printLimit(requested, result.converged, result.iterations);
+                if (requested) cout << "True residual norm: " << result.residualNorm << endl;
                 cout << "Grid: " << mesh.M << " x " << mesh.N << endl
                      << "MPI processes: " << block.processCount << endl
                      << "Iterations: " << result.iterations << endl
@@ -491,5 +551,6 @@ int main(int argc, char* argv[]) {
         return 1;
     }
     MPI_Finalize();
+    if (worldRank == 0 && !status) wall.report();
     return status;
 }

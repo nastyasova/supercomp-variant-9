@@ -20,6 +20,7 @@ __pycache__/
 /polus-table*/
 /part3/polus-table3-*/*
 /part4/gpu-bench-*/*
+/part4/polus-final-*/
 !/part3/polus-table3-xNf2rIb9/table3.md
 !/part4/gpu-bench-local-a158fd6c/*.log
 !/work/seq-80-80.log

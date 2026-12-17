@@ -25,7 +25,7 @@ $(SOLVER) $(PROBE): export OMPI_CC = gcc
 $(BUILD):
 	mkdir -p "$@"
 
-$(BUILD)/part1_common.o: $(PART1)/part1_common.cpp $(PART1)/part1_common.hpp | $(BUILD)
+$(BUILD)/part1_common.o: $(PART1)/part1_common.cpp $(PART1)/part1_common.hpp $(PART1)/cpu_run.hpp | $(BUILD)
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -c "$<" -o "$@"
 
 $(SEQ): $(PART1)/part1_seq.cpp $(PART1)/part1_common.hpp $(BUILD)/part1_common.o | $(BUILD)

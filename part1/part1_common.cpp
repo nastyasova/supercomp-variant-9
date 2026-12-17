@@ -1,4 +1,5 @@
 #include "part1_common.hpp"
+#include "cpu_run.hpp"
 
 #include <cmath>
 #include <fstream>
@@ -104,6 +105,7 @@ void buildSystemBlock(const RectangleMesh& mesh, int firstI, int firstJ, int nx,
     double inverseHySquared = 1.0 / (mesh.hy * mesh.hy);
     double inverseEpsilonSquared = 1.0 / (mesh.epsilon * mesh.epsilon);
 
+    const auto startedAssembly = cpu_run::profile().start();
     #pragma omp parallel for schedule(static)
     for (int row = 0; row < nx; ++row) {
         int i = firstI + row;
@@ -127,6 +129,7 @@ void buildSystemBlock(const RectangleMesh& mesh, int firstI, int firstJ, int nx,
             rightHandSide[k] = rightSide;
         }
     }
+    cpu_run::profile().add(cpu_run::Assembly, startedAssembly);
 }
 
 void applyOperator(const RectangleMesh& mesh, const DifferenceSystem& equations,
@@ -134,6 +137,7 @@ void applyOperator(const RectangleMesh& mesh, const DifferenceSystem& equations,
     double inverseHxSquared = 1.0 / (mesh.hx * mesh.hx);
     double inverseHySquared = 1.0 / (mesh.hy * mesh.hy);
 
+    const auto startedStencil = cpu_run::profile().start();
     #pragma omp parallel for schedule(static)
     for (int i = 1; i < mesh.M; ++i) {
         for (int j = 1; j < mesh.N; ++j) {
@@ -156,17 +160,20 @@ void applyOperator(const RectangleMesh& mesh, const DifferenceSystem& equations,
         result(0, j) = 0.0;
         result(mesh.M, j) = 0.0;
     }
+    cpu_run::profile().add(cpu_run::Stencil, startedStencil);
 }
 
 double scalarProduct(const RectangleMesh& mesh,
                      const GridFunction& first, const GridFunction& second) {
     double sum = 0.0;
+    const auto startedProducts = cpu_run::profile().start();
     #pragma omp parallel for schedule(static) reduction(+:sum)
     for (int i = 1; i < mesh.M; ++i) {
         for (int j = 1; j < mesh.N; ++j) {
             sum += first(i, j) * second(i, j);
         }
     }
+    cpu_run::profile().add(cpu_run::Products, startedProducts);
     return mesh.hx * mesh.hy * sum;
 }
 
@@ -176,34 +183,40 @@ double functionNorm(const RectangleMesh& mesh, const GridFunction& values) {
 
 void applyPreconditioner(const RectangleMesh& mesh, const DifferenceSystem& equations,
                         const GridFunction& residual, GridFunction& preconditioned) {
+    const auto startedPrecondition = cpu_run::profile().start();
     #pragma omp parallel for schedule(static)
     for (int i = 1; i < mesh.M; ++i) {
         for (int j = 1; j < mesh.N; ++j) {
             preconditioned(i, j) = residual(i, j) / equations.diagonal(i, j);
         }
     }
+    cpu_run::profile().add(cpu_run::Precondition, startedPrecondition);
 }
 
 static void calculateResidual(const RectangleMesh& mesh, const DifferenceSystem& equations,
                               const GridFunction& solution, GridFunction& residual) {
     applyOperator(mesh, equations, solution, residual);
+    const auto startedResidual = cpu_run::profile().start();
     #pragma omp parallel for schedule(static)
     for (int i = 1; i < mesh.M; ++i) {
         for (int j = 1; j < mesh.N; ++j) {
             residual(i, j) = equations.rightHandSide(i, j) - residual(i, j);
         }
     }
+    cpu_run::profile().add(cpu_run::Residual, startedResidual);
 }
 
 static double functionalValue(const RectangleMesh& mesh, const DifferenceSystem& equations,
                               const GridFunction& solution, const GridFunction& residual) {
     double sum = 0.0;
+    const auto startedFunctional = cpu_run::profile().start();
     #pragma omp parallel for schedule(static) reduction(+:sum)
     for (int i = 1; i < mesh.M; ++i) {
         for (int j = 1; j < mesh.N; ++j) {
             sum += (equations.rightHandSide(i, j) + residual(i, j)) * solution(i, j);
         }
     }
+    cpu_run::profile().add(cpu_run::Functional, startedFunctional);
     return -0.5 * mesh.hx * mesh.hy * sum;
 }
 
@@ -213,6 +226,7 @@ static bool residualAtRoundoff(const RectangleMesh& mesh, const DifferenceSystem
     double ay = 1.0 / (mesh.hy * mesh.hy);
     double roundingFactor = 32.0 * numeric_limits<double>::epsilon();
     int allRowsAccurate = 1;
+    const auto startedRoundoff = cpu_run::profile().start();
     #pragma omp parallel for schedule(static) reduction(&:allRowsAccurate)
     for (int i = 1; i < mesh.M; ++i) {
         for (int j = 1; j < mesh.N; ++j) {
@@ -225,6 +239,7 @@ static bool residualAtRoundoff(const RectangleMesh& mesh, const DifferenceSystem
             if (!isfinite(scale) || !isfinite(residual(i, j)) || abs(residual(i, j)) > roundingFactor * scale) allRowsAccurate = 0;
         }
     }
+    cpu_run::profile().add(cpu_run::Roundoff, startedRoundoff);
     return allRowsAccurate != 0;
 }
 
@@ -251,7 +266,9 @@ IterationResult solveConjugateGradient(const RectangleMesh& mesh,
     if (!isfinite(residualLength) || !isfinite(currentFunctional)) throw runtime_error("Solver error");
     bool converged = residualLength == 0.0;
     applyPreconditioner(mesh, equations, residual, preconditioned);
+    const auto startedCopy = cpu_run::profile().start();
     direction.data = preconditioned.data;
+    cpu_run::profile().add(cpu_run::DirectionCopy, startedCopy);
     double rho = scalarProduct(mesh, residual, preconditioned);
 
     while (!converged && iterations < iterationLimit) {
@@ -263,6 +280,7 @@ IterationResult solveConjugateGradient(const RectangleMesh& mesh,
         if (!isfinite(alpha) || !isfinite(change)) throw runtime_error("Solver error");
 
         ++iterations;
+        const auto startedStep = cpu_run::profile().start();
         #pragma omp parallel for schedule(static)
         for (int i = 1; i < mesh.M; ++i) {
             for (int j = 1; j < mesh.N; ++j) {
@@ -271,6 +289,7 @@ IterationResult solveConjugateGradient(const RectangleMesh& mesh,
             }
         }
 
+        cpu_run::profile().add(cpu_run::Step, startedStep);
         double nextFunctional = functionalValue(mesh, equations, candidate, residual);
         if (!isfinite(nextFunctional)) throw runtime_error("Solver error");
         double functionalAllowance = 1e-12 * max(1.0, abs(currentFunctional));
@@ -279,7 +298,9 @@ IterationResult solveConjugateGradient(const RectangleMesh& mesh,
             calculateResidual(mesh, equations, solution, residual);
             currentFunctional = functionalValue(mesh, equations, solution, residual);
             applyPreconditioner(mesh, equations, residual, preconditioned);
+            const auto startedCopy = cpu_run::profile().start();
             direction.data = preconditioned.data;
+            cpu_run::profile().add(cpu_run::DirectionCopy, startedCopy);
             rho = scalarProduct(mesh, residual, preconditioned);
             continue;
         }
@@ -301,7 +322,9 @@ IterationResult solveConjugateGradient(const RectangleMesh& mesh,
             ++restarts;
             currentFunctional = functionalValue(mesh, equations, solution, residual);
             applyPreconditioner(mesh, equations, residual, preconditioned);
+            const auto startedCopy = cpu_run::profile().start();
             direction.data = preconditioned.data;
+            cpu_run::profile().add(cpu_run::DirectionCopy, startedCopy);
             rho = scalarProduct(mesh, residual, preconditioned);
             continue;
         }
@@ -310,12 +333,14 @@ IterationResult solveConjugateGradient(const RectangleMesh& mesh,
         double nextRho = scalarProduct(mesh, residual, preconditioned);
         double beta = nextRho / rho;
         if (!isfinite(nextRho) || nextRho <= 0.0 || !isfinite(beta)) throw runtime_error("Solver error");
+        const auto startedDirection = cpu_run::profile().start();
         #pragma omp parallel for schedule(static)
         for (int i = 1; i < mesh.M; ++i) {
             for (int j = 1; j < mesh.N; ++j) {
                 direction(i, j) = preconditioned(i, j) + beta * direction(i, j);
             }
         }
+        cpu_run::profile().add(cpu_run::Direction, startedDirection);
         rho = nextRho;
     }
 

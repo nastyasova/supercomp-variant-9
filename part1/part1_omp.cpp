@@ -1,4 +1,5 @@
 #include "part1_common.hpp"
+#include "cpu_run.hpp"
 
 #include <iomanip>
 #include <iostream>
@@ -7,12 +8,11 @@
 using namespace std;
 
 int main(int argc, char* argv[]) {
-    if (argc < 4 || argc > 6) {
-        cerr << "Invalid arguments\n";
-        return 1;
-    }
-
+    cpu_run::ProgramTimes wall;
     try {
+        const long long iterationLimit = cpu_run::options(argc, argv);
+        if (argc < 4 || argc > 6)
+            throw invalid_argument("Usage: part1_omp [--timings] [--max-iters K] M N threads [tolerance [solution.dat]]");
         int M = readIntervalCount(argv[1]);
         int N = readIntervalCount(argv[2]);
         int requestedThreads = readThreadCount(argv[3]);
@@ -30,9 +30,10 @@ int main(int argc, char* argv[]) {
         DifferenceSystem equations(mesh);
         buildSystem(mesh, equations);
         GridFunction solution(mesh);
-        double started = omp_get_wtime();
-        IterationResult result = solveConjugateGradient(mesh, equations, solution, tolerance);
-        double seconds = omp_get_wtime() - started;
+        wall.solveStart = cpu_run::Clock::now();
+        IterationResult result = solveConjugateGradient(mesh, equations, solution, tolerance, iterationLimit);
+        wall.solveEnd = cpu_run::Clock::now();
+        double seconds = chrono::duration<double>(wall.solveEnd - wall.solveStart).count();
 
         cout << setprecision(12);
         cout << "Mode: OpenMP\n";
@@ -46,11 +47,17 @@ int main(int argc, char* argv[]) {
         cout << "True residual norm: " << result.residualNorm << '\n';
         cout << "Solver time (s): " << seconds << '\n';
 
-        if (!result.converged) return 2;
+        if (cpu_run::profile().enabled) {
+            cpu_run::profile().totals();
+            cpu_run::printMetrics(cpu_run::profile().seconds);
+        }
+        cpu_run::printLimit(iterationLimit, result.converged, result.iterations);
+        if (!result.converged && !(iterationLimit && result.iterations == iterationLimit)) return 2;
         if (argc == 6) saveSolution(mesh, solution, argv[5]);
     } catch (const exception& error) {
         cerr << "Error: " << error.what() << '\n';
         return 1;
     }
+    wall.report();
     return 0;
 }
